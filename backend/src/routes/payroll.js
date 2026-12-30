@@ -1,129 +1,105 @@
-const express = require('express');
-const { PrismaClient } = require('@prisma/client');
-const { authenticate, authorizeRoles } = require('../middleware/auth');
-const { calculateMonthlyPayroll } = require('../utils/payroll');
+import { Router } from 'express';
+import { z } from 'zod';
+import { config } from '../config.js';
+import { prisma } from '../db.js';
+import { audit } from '../lib/audit.js';
+import { HttpError, parse } from '../lib/http.js';
+import { calculatePayroll, canChangeStatus, sumPayroll } from '../lib/payroll.js';
+import { localDate, monthRange } from '../lib/time.js';
+import { authenticate, isManager, managerOnly } from '../middleware/auth.js';
 
-const router = express.Router();
-const prisma = new PrismaClient();
+const router = Router();
+router.use(authenticate);
 
-// GET /api/payroll/:month/:year — Calculate & get payroll for a month
-router.get('/:month/:year', authenticate, async (req, res) => {
-  try {
-    const month = parseInt(req.params.month);
-    const year = parseInt(req.params.year);
+const employeeSelect = {
+  id: true, employeeCode: true, name: true, department: true, position: true,
+  hourlyRate: true, otRateMultiplier: true, holidayRateMultiplier: true, avatarColor: true,
+};
+const periodSchema = z.object({
+  month: z.coerce.number({ error: 'เดือนไม่ถูกต้อง' }).int('เดือนไม่ถูกต้อง').min(1, 'เดือนไม่ถูกต้อง').max(12, 'เดือนไม่ถูกต้อง'),
+  year: z.coerce.number({ error: 'ปีไม่ถูกต้อง' }).int('ปีไม่ถูกต้อง').min(2000, 'ปีต้องเป็น ค.ศ.').max(2200, 'ปีต้องเป็น ค.ศ.'),
+});
+const statusSchema = z.object({ status: z.enum(['DRAFT', 'APPROVED', 'PAID'], { error: 'สถานะไม่ถูกต้อง' }) });
+const STATUS_LABEL = { DRAFT: 'ร่าง', APPROVED: 'อนุมัติ', PAID: 'จ่ายแล้ว' };
 
-    // Get all employees
-    const employees = await prisma.employee.findMany({
-      where: { isActive: true },
-      select: {
-        id: true,
-        employeeCode: true,
-        name: true,
-        department: true,
-        position: true,
-        hourlyRate: true,
-        otRateMultiplier: true,
-        holidayRateMultiplier: true,
-        avatarColor: true,
-      },
-    });
+const today = () => localDate(new Date(), config.timeZone);
 
-    const payrollData = [];
+function shiftsOf(employeeId, year, month) {
+  return prisma.shift.findMany({ where: { employeeId, date: monthRange(year, month) }, include: { attendance: true } });
+}
 
-    for (const emp of employees) {
-      // Get shifts for this employee in this month
-      const shifts = await prisma.shift.findMany({
-        where: {
-          employeeId: emp.id,
-          date: {
-            gte: new Date(year, month - 1, 1),
-            lt: new Date(year, month, 1),
-          },
-        },
-      });
+// ต้องอยู่ก่อน /:month/:year ไม่อย่างนั้น "employee" จะถูกอ่านเป็นเดือน
+router.get('/employee/:employeeId', async (req, res) => {
+  const { employeeId } = req.params;
+  if (!isManager(req.user) && employeeId !== req.user.id) throw new HttpError(403, 'ดูได้เฉพาะเงินเดือนของตัวเอง');
+  res.json(await prisma.payroll.findMany({
+    // พนักงานเห็นเฉพาะงวดที่อนุมัติแล้ว เพราะร่างยังเปลี่ยนได้
+    where: { employeeId, ...(!isManager(req.user) && { status: { not: 'DRAFT' } }) },
+    include: { employee: { select: employeeSelect } },
+    orderBy: [{ year: 'desc' }, { month: 'desc' }],
+  }));
+});
 
-      const calculation = calculateMonthlyPayroll(shifts, emp);
+// คำนวณใหม่เฉพาะงวดที่ยังเป็นร่าง งวดที่อนุมัติหรือจ่ายแล้วจะไม่ถูกแก้
+router.get('/:month/:year', managerOnly, async (req, res) => {
+  const { month, year } = parse(periodSchema, req.params);
+  const employees = await prisma.employee.findMany({
+    where: { OR: [{ isActive: true }, { payrolls: { some: { month, year } } }, { shifts: { some: { date: monthRange(year, month) } } }] },
+    select: { ...employeeSelect, payrolls: { where: { month, year } } },
+    orderBy: { employeeCode: 'asc' },
+  });
 
-      // Upsert payroll record
-      const payroll = await prisma.payroll.upsert({
-        where: {
-          employeeId_month_year: {
-            employeeId: emp.id,
-            month,
-            year,
-          },
-        },
-        update: {
-          ...calculation,
-        },
-        create: {
-          employeeId: emp.id,
-          month,
-          year,
-          ...calculation,
-        },
-      });
+  const payroll = await Promise.all(employees.map(async ({ payrolls: [saved], ...employee }) => {
+    const { amounts, counts } = calculatePayroll(await shiftsOf(employee.id, year, month), employee, today());
+    const warnings = { openShifts: counts.open, unpunchedShifts: counts.scheduled, changedAfterApproval: false };
 
-      payrollData.push({
-        ...payroll,
-        employee: emp,
-      });
+    if (saved && saved.status !== 'DRAFT') {
+      const hoursKeys = ['normalHours', 'otHours', 'holidayHours'];
+      warnings.changedAfterApproval = hoursKeys.some((k) => Math.abs(saved[k] - amounts[k]) > 0.01);
+      return { ...saved, employee, warnings };
     }
-
-    // Calculate totals
-    const totals = payrollData.reduce(
-      (acc, p) => ({
-        normalHours: acc.normalHours + p.normalHours,
-        otHours: acc.otHours + p.otHours,
-        holidayHours: acc.holidayHours + p.holidayHours,
-        normalPay: acc.normalPay + p.normalPay,
-        otPay: acc.otPay + p.otPay,
-        holidayPay: acc.holidayPay + p.holidayPay,
-        totalPay: acc.totalPay + p.totalPay,
-      }),
-      { normalHours: 0, otHours: 0, holidayHours: 0, normalPay: 0, otPay: 0, holidayPay: 0, totalPay: 0 }
-    );
-
-    res.json({ payroll: payrollData, totals, month, year });
-  } catch (error) {
-    console.error('Payroll calculation error:', error);
-    res.status(500).json({ error: 'เกิดข้อผิดพลาดในการคำนวณเงินเดือน' });
-  }
-});
-
-// PUT /api/payroll/:id/status — Update payroll status (approve/pay)
-router.put('/:id/status', authenticate, authorizeRoles('ADMIN', 'MANAGER'), async (req, res) => {
-  try {
-    const { status } = req.body;
-
-    const payroll = await prisma.payroll.update({
-      where: { id: req.params.id },
-      data: { status },
+    const data = {
+      ...amounts,
+      hourlyRate: employee.hourlyRate,
+      otRateMultiplier: employee.otRateMultiplier,
+      holidayRateMultiplier: employee.holidayRateMultiplier,
+    };
+    const row = await prisma.payroll.upsert({
+      where: { employeeId_month_year: { employeeId: employee.id, month, year } },
+      update: data,
+      create: { employeeId: employee.id, month, year, ...data },
     });
+    return { ...row, employee, warnings };
+  }));
 
-    res.json(payroll);
-  } catch (error) {
-    console.error('Update payroll status error:', error);
-    res.status(500).json({ error: 'เกิดข้อผิดพลาด' });
-  }
+  res.json({ payroll, totals: sumPayroll(payroll), month, year });
 });
 
-// GET /api/payroll/employee/:employeeId — Get payroll history for an employee
-router.get('/employee/:employeeId', authenticate, async (req, res) => {
-  try {
-    const { employeeId } = req.params;
-
-    // Store terminal mode: Allow open viewing
-
-    const payrolls = await prisma.payroll.findMany({
-      where: { employeeId },
-      orderBy: [{ year: 'desc' }, { month: 'desc' }],
-    });
-
-    res.json(payrolls);
-  } catch (error) {
-    res.status(500).json({ error: 'เกิดข้อผิดพลาด' });
+router.put('/:id/status', managerOnly, async (req, res) => {
+  const { status } = parse(statusSchema, req.body);
+  const row = await prisma.payroll.findUniqueOrThrow({ where: { id: req.params.id }, include: { employee: { select: employeeSelect } } });
+  if (!canChangeStatus(row.status, status)) {
+    throw new HttpError(409, `เปลี่ยนสถานะจาก "${STATUS_LABEL[row.status]}" เป็น "${STATUS_LABEL[status]}" ไม่ได้`);
   }
+  if (status === 'DRAFT' && req.user.role !== 'ADMIN') throw new HttpError(403, 'เฉพาะผู้ดูแลระบบที่ยกเลิกการอนุมัติได้');
+
+  const data = { status };
+  if (status === 'APPROVED') {
+    // คำนวณอีกครั้ง ณ ตอนอนุมัติ เพราะหน้าจอที่เปิดค้างไว้อาจเก่าแล้ว
+    const { amounts, counts } = calculatePayroll(await shiftsOf(row.employeeId, row.year, row.month), row.employee, today());
+    if (counts.open) throw new HttpError(409, `${row.employee.name} มี ${counts.open} กะที่ยังไม่ลงเวลาออก กรุณาแก้ก่อนอนุมัติ`);
+    const { hourlyRate, otRateMultiplier, holidayRateMultiplier } = row.employee;
+    Object.assign(data, amounts, { hourlyRate, otRateMultiplier, holidayRateMultiplier });
+  }
+  // เงื่อนไข status กันสองคนกดพร้อมกัน
+  const { count } = await prisma.payroll.updateMany({ where: { id: row.id, status: row.status }, data });
+  if (!count) throw new HttpError(409, 'สถานะเพิ่งถูกเปลี่ยนโดยผู้อื่น กรุณาโหลดใหม่');
+  await audit(prisma, {
+    action: 'PAYROLL_STATUS',
+    details: `เงินเดือน ${row.month}/${row.year}: ${STATUS_LABEL[row.status]} → ${STATUS_LABEL[status]}`,
+    employeeId: row.employeeId, actor: req.user.name,
+  });
+  res.json(await prisma.payroll.findUnique({ where: { id: row.id } }));
 });
 
-module.exports = router;
+export default router;

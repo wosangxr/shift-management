@@ -1,186 +1,68 @@
-const { PrismaClient } = require('@prisma/client');
-const bcrypt = require('bcryptjs');
+// ข้อมูลตัวอย่างสำหรับทดลองใช้ จะไม่ทำงานถ้ามีข้อมูลอยู่แล้ว
+// ล้างแล้วลงใหม่: npm run db:seed -- --reset
+import bcrypt from 'bcryptjs';
+import { config } from '../src/config.js';
+import { prisma } from '../src/db.js';
+import { addDays, localDate, toDbDate, toInstant } from '../src/lib/time.js';
 
-const prisma = new PrismaClient();
+const PEOPLE = [
+  ['EMP001', 'สมชาย วงศ์ดี', 'somchai@company.com', 'ADMIN', 'ผู้จัดการทั่วไป', 'บริหาร', 250, '#0f766e'],
+  ['EMP002', 'สุดา แสงจันทร์', 'suda@company.com', 'MANAGER', 'หัวหน้าแผนก', 'ฝ่ายผลิต', 200, '#be185d'],
+  ['EMP003', 'วิชัย เจริญสุข', 'wichai@company.com', 'EMPLOYEE', 'พนักงานทั่วไป', 'ฝ่ายผลิต', 150, '#1d4ed8'],
+  ['EMP004', 'นภา พรมมา', 'napa@company.com', 'EMPLOYEE', 'พนักงานทั่วไป', 'ฝ่ายบริการ', 150, '#b45309'],
+  ['EMP005', 'ธนา สมบูรณ์', 'tana@company.com', 'EMPLOYEE', 'ช่างเทคนิค', 'ฝ่ายผลิต', 180, '#b91c1c'],
+  ['EMP006', 'ปิยะ รุ่งเรือง', 'piya@company.com', 'EMPLOYEE', 'พนักงานทั่วไป', 'ฝ่ายบริการ', 150, '#6d28d9'],
+];
+const TIMES = [['06:00', '14:00'], ['14:00', '22:00'], ['22:00', '06:00'], ['09:00', '17:00']];
+const minutes = (n) => n * 60_000;
 
 async function main() {
-  console.log('🌱 Seeding database...');
-
-  // Clear existing data
-  await prisma.payroll.deleteMany();
-  await prisma.attendance.deleteMany();
-  await prisma.shift.deleteMany();
-  await prisma.employee.deleteMany();
-
-  const hashedPassword = await bcrypt.hash('password123', 10);
-
-  // Create employees
-  const employees = await Promise.all([
-    prisma.employee.create({
-      data: {
-        employeeCode: 'EMP001',
-        name: 'สมชาย วงศ์ดี',
-        email: 'somchai@company.com',
-        password: hashedPassword,
-        role: 'ADMIN',
-        position: 'ผู้จัดการทั่วไป',
-        department: 'บริหาร',
-        hourlyRate: 250,
-        otRateMultiplier: 1.5,
-        holidayRateMultiplier: 2.0,
-        avatarColor: '#6366f1',
-      },
-    }),
-    prisma.employee.create({
-      data: {
-        employeeCode: 'EMP002',
-        name: 'สุดา แสงจันทร์',
-        email: 'suda@company.com',
-        password: hashedPassword,
-        role: 'MANAGER',
-        position: 'หัวหน้าแผนก',
-        department: 'ฝ่ายผลิต',
-        hourlyRate: 200,
-        otRateMultiplier: 1.5,
-        holidayRateMultiplier: 2.0,
-        avatarColor: '#ec4899',
-      },
-    }),
-    prisma.employee.create({
-      data: {
-        employeeCode: 'EMP003',
-        name: 'วิชัย เจริญสุข',
-        email: 'wichai@company.com',
-        password: hashedPassword,
-        role: 'EMPLOYEE',
-        position: 'พนักงานทั่วไป',
-        department: 'ฝ่ายผลิต',
-        hourlyRate: 150,
-        otRateMultiplier: 1.5,
-        holidayRateMultiplier: 2.0,
-        avatarColor: '#14b8a6',
-      },
-    }),
-    prisma.employee.create({
-      data: {
-        employeeCode: 'EMP004',
-        name: 'นภา พรมมา',
-        email: 'napa@company.com',
-        password: hashedPassword,
-        role: 'EMPLOYEE',
-        position: 'พนักงานทั่วไป',
-        department: 'ฝ่ายบริการ',
-        hourlyRate: 150,
-        otRateMultiplier: 1.5,
-        holidayRateMultiplier: 2.0,
-        avatarColor: '#f59e0b',
-      },
-    }),
-    prisma.employee.create({
-      data: {
-        employeeCode: 'EMP005',
-        name: 'ธนา สมบูรณ์',
-        email: 'tana@company.com',
-        password: hashedPassword,
-        role: 'EMPLOYEE',
-        position: 'ช่างเทคนิค',
-        department: 'ฝ่ายผลิต',
-        hourlyRate: 180,
-        otRateMultiplier: 1.5,
-        holidayRateMultiplier: 2.0,
-        avatarColor: '#ef4444',
-      },
-    }),
-    prisma.employee.create({
-      data: {
-        employeeCode: 'EMP006',
-        name: 'ปิยะ รุ่งเรือง',
-        email: 'piya@company.com',
-        password: hashedPassword,
-        role: 'EMPLOYEE',
-        position: 'พนักงานทั่วไป',
-        department: 'ฝ่ายบริการ',
-        hourlyRate: 150,
-        otRateMultiplier: 1.5,
-        holidayRateMultiplier: 2.0,
-        avatarColor: '#8b5cf6',
-      },
-    }),
+  const existing = await prisma.employee.count();
+  if (existing && !process.argv.includes('--reset')) {
+    console.log(`มีพนักงานอยู่แล้ว ${existing} คน จึงไม่ลงข้อมูลตัวอย่าง (ใช้ --reset เพื่อลบทั้งหมดแล้วลงใหม่)`);
+    return;
+  }
+  await prisma.$transaction([
+    prisma.auditLog.deleteMany(), prisma.payroll.deleteMany(), prisma.attendance.deleteMany(),
+    prisma.shift.deleteMany(), prisma.employee.deleteMany(),
   ]);
 
-  console.log(`✅ Created ${employees.length} employees`);
+  const password = await bcrypt.hash('password123', 10);
+  const employees = await prisma.employee.createManyAndReturn({
+    data: PEOPLE.map(([employeeCode, name, email, role, position, department, hourlyRate, avatarColor]) => (
+      { employeeCode, name, email, role, position, department, hourlyRate, avatarColor, password })),
+  });
 
-  // Create shifts for current month
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth(); // 0-indexed
-
-  const shiftTemplates = [
-    { startTime: '06:00', endTime: '14:00', shiftType: 'NORMAL' },
-    { startTime: '14:00', endTime: '22:00', shiftType: 'NORMAL' },
-    { startTime: '22:00', endTime: '06:00', shiftType: 'NORMAL' },
-    { startTime: '09:00', endTime: '17:00', shiftType: 'NORMAL' },
-  ];
-
+  const today = localDate(new Date(), config.timeZone);
   const shifts = [];
-  for (const emp of employees) {
-    // Generate shifts for 15 days
-    for (let day = 1; day <= 15; day++) {
-      const date = new Date(year, month, day);
-      const dayOfWeek = date.getDay();
-
-      // Skip some Sundays
-      if (dayOfWeek === 0 && Math.random() > 0.3) continue;
-
-      const template = shiftTemplates[Math.floor(Math.random() * shiftTemplates.length)];
-      const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
-
-      const shift = await prisma.shift.create({
-        data: {
-          employeeId: emp.id,
-          date: date,
-          startTime: template.startTime,
-          endTime: template.endTime,
-          shiftType: isWeekend ? (dayOfWeek === 0 ? 'HOLIDAY' : 'OT') : template.shiftType,
-          note: isWeekend ? 'กะวันหยุด' : '',
-        },
-      });
-      shifts.push(shift);
-
-      // Create attendance for past dates
-      if (date < now) {
-        const [startH, startM] = template.startTime.split(':').map(Number);
-        const [endH, endM] = template.endTime.split(':').map(Number);
-
-        const checkIn = new Date(year, month, day, startH, startM + Math.floor(Math.random() * 10));
-        let checkOut;
-        if (endH < startH) {
-          checkOut = new Date(year, month, day + 1, endH, endM - Math.floor(Math.random() * 10));
-        } else {
-          checkOut = new Date(year, month, day, endH, endM - Math.floor(Math.random() * 10));
-        }
-
-        await prisma.attendance.create({
-          data: {
-            employeeId: emp.id,
-            shiftId: shift.id,
-            checkIn: checkIn,
-            checkOut: checkOut,
-          },
-        });
-      }
+  employees.forEach((employee, i) => {
+    for (let offset = -20; offset <= 7; offset++) {
+      const date = addDays(today, offset);
+      const weekday = toDbDate(date).getUTCDay();
+      if (weekday === 0 && (i + offset) % 3 !== 0) continue;
+      const [startTime, endTime] = TIMES[(i + Math.floor((offset + 21) / 7)) % TIMES.length];
+      const shiftType = weekday === 0 ? 'HOLIDAY' : weekday === 6 ? 'OT' : 'NORMAL';
+      shifts.push({ employeeId: employee.id, date: toDbDate(date), startTime, endTime, shiftType, day: date, offset });
     }
-  }
+  });
+  const created = await prisma.shift.createManyAndReturn({ data: shifts.map(({ day, offset, ...s }) => s) });
 
-  console.log(`✅ Created ${shifts.length} shifts with attendance records`);
-  console.log('🎉 Seeding completed!');
+  const attendance = created.flatMap((shift, i) => {
+    const { day, offset, startTime, endTime } = shifts[i];
+    if (offset >= 0) return [];
+    const checkIn = new Date(toInstant(day, startTime, config.timeZone).getTime() + minutes(i % 8));
+    const outDay = endTime < startTime ? addDays(day, 1) : day;
+    const checkOut = new Date(toInstant(outDay, endTime, config.timeZone).getTime() + minutes(i % 5));
+    // ตัวอย่างคนลืมลงเวลาออก 1 รายการ
+    const forgot = shift.employeeId === employees[3].id && offset === -3;
+    return [{ employeeId: shift.employeeId, shiftId: shift.id, checkIn, checkOut: forgot || checkOut > new Date() ? null : checkOut }];
+  });
+  await prisma.attendance.createMany({ data: attendance });
+  console.log(`ลงข้อมูลตัวอย่างแล้ว: พนักงาน ${employees.length} คน, กะ ${created.length} รายการ`);
 }
 
-main()
-  .catch((e) => {
-    console.error('❌ Seed error:', e);
-    process.exit(1);
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+try {
+  await main();
+} finally {
+  await prisma.$disconnect();
+}

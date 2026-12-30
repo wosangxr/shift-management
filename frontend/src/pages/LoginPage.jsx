@@ -1,54 +1,42 @@
 import { useState } from 'react';
-import { api } from '../utils/api';
+import { Link, Navigate, useLocation } from 'react-router-dom';
+import { Clock } from 'lucide-react';
+import { Logo } from '../components/Layout.jsx';
+import { Field } from '../components/Ui.jsx';
+import { useAuth } from '../lib/auth.jsx';
 
-export default function LoginPage({ onLogin }) {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+export default function LoginPage() {
+  const { user, login } = useAuth();
+  const { state } = useLocation();
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (user) return <Navigate to={state?.from ?? '/'} replace />;
 
-  const handleSubmit = async (e) => {
+  const submit = async (e) => {
     e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    setBusy(true);
     setError('');
-    setLoading(true);
     try {
-      const data = await api.login(email, password);
-      localStorage.setItem('token', data.token);
-      onLogin(data.employee);
+      await login(form.get('email'), form.get('password'));
     } catch (err) {
       setError(err.message);
-    } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
   return (
-    <div className="login-page">
-      <div className="login-bg" />
-      <div className="login-card animate-in">
-        <div className="login-logo">
-          <div className="login-logo-icon">SF</div>
-          <h1 className="login-title">ShiftFlow</h1>
-          <p className="login-desc">ระบบจัดการกะและเงินเดือน</p>
-        </div>
-        <form className="login-form" onSubmit={handleSubmit}>
-          {error && <div className="login-error">{error}</div>}
-          <div className="form-group">
-            <label className="form-label">อีเมล</label>
-            <input id="login-email" className="form-input" type="email" placeholder="email@company.com"
-              value={email} onChange={(e) => setEmail(e.target.value)} required />
-          </div>
-          <div className="form-group">
-            <label className="form-label">รหัสผ่าน</label>
-            <input id="login-password" className="form-input" type="password" placeholder="••••••••"
-              value={password} onChange={(e) => setPassword(e.target.value)} required />
-          </div>
-          <button id="login-submit" className="login-btn" type="submit" disabled={loading}>
-            {loading ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบ'}
-          </button>
-        </form>
-        <p className="login-hint">ทดสอบ: somchai@company.com / password123</p>
-      </div>
+    <div className="login">
+      <form className="login-form" onSubmit={submit}>
+        <Logo />
+        <h1>เข้าสู่ระบบ</h1>
+        {error && <p className="notice notice-error" role="alert">{error}</p>}
+        <Field label="อีเมล"><input name="email" type="email" autoComplete="username" required autoFocus /></Field>
+        <Field label="รหัสผ่าน"><input name="password" type="password" autoComplete="current-password" required /></Field>
+        <button className="button button-primary button-large" disabled={busy}>{busy ? 'กำลังเข้าสู่ระบบ' : 'เข้าสู่ระบบ'}</button>
+        {import.meta.env.DEV && <p className="login-hint">ข้อมูลตัวอย่าง: somchai@company.com รหัส password123</p>}
+      </form>
+      <Link to="/clock" className="button login-clock"><Clock size={18} />มาลงเวลาเข้าหรือออกงาน</Link>
     </div>
   );
 }

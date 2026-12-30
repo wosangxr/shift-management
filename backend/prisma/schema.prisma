@@ -4,7 +4,6 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 enum Role {
@@ -64,6 +63,8 @@ model Shift {
   employee    Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   attendance  Attendance?
 
+  @@index([date])
+  @@index([employeeId, date])
   @@map("shifts")
 }
 
@@ -79,6 +80,7 @@ model Attendance {
   employee    Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   shift       Shift     @relation(fields: [shiftId], references: [id], onDelete: Cascade)
 
+  @@index([employeeId, checkIn])
   @@map("attendances")
 }
 
@@ -95,6 +97,10 @@ model Payroll {
   holidayPay    Float         @default(0) @map("holiday_pay")
   totalPay      Float         @default(0) @map("total_pay")
   status        PayrollStatus @default(DRAFT)
+  // เรท ณ วันที่คำนวณ เพื่อให้สลิปเก่าไม่เปลี่ยนตามเรทใหม่
+  hourlyRate            Float? @map("hourly_rate")
+  otRateMultiplier      Float? @map("ot_rate_multiplier")
+  holidayRateMultiplier Float? @map("holiday_rate_multiplier")
   createdAt     DateTime      @default(now()) @map("created_at")
   updatedAt     DateTime      @updatedAt @map("updated_at")
 
@@ -109,9 +115,11 @@ model AuditLog {
   action      String   // e.g., "PUNCH_IN", "PUNCH_OUT", "CREATE_SHIFT", "UPDATE_SHIFT", "DELETE_SHIFT"
   details     String   // text description of what happened
   employeeId  String?  @map("employee_id") // the employee affected
+  actor       String   @default("") // ผู้ทำรายการ
   createdAt   DateTime @default(now()) @map("created_at")
 
   employee    Employee? @relation(fields: [employeeId], references: [id], onDelete: SetNull)
 
+  @@index([createdAt])
   @@map("audit_logs")
 }

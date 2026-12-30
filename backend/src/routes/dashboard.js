@@ -1,91 +1,56 @@
-const express = require('express');
-const { PrismaClient } = require('@prisma/client');
-const { authenticate } = require('../middleware/auth');
+import { Router } from 'express';
+import { config } from '../config.js';
+import { prisma } from '../db.js';
+import { payableHours } from '../lib/payroll.js';
+import { openSince } from '../lib/punch.js';
+import { addDays, fromDbDate, localDate, localTime, toDbDate } from '../lib/time.js';
+import { authenticate, managerOnly } from '../middleware/auth.js';
 
-const router = express.Router();
-const prisma = new PrismaClient();
+const router = Router();
+const employee = { select: { id: true, name: true, employeeCode: true, avatarColor: true } };
 
-// GET /api/dashboard/stats — Dashboard summary stats
-router.get('/stats', authenticate, async (req, res) => {
-  try {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = now.getMonth(); // 0-indexed
+function statusOf(shift, nowTime) {
+  const overnight = shift.endTime < shift.startTime;
+  if (shift.attendance?.checkOut) return 'done';
+  if (shift.attendance?.checkIn) return 'working';
+  if (!overnight && shift.endTime <= nowTime) return 'absent';
+  return shift.startTime < nowTime ? 'missing' : 'upcoming';
+}
 
-    const startOfMonth = new Date(year, month, 1);
-    const endOfMonth = new Date(year, month + 1, 1);
-    const today = new Date(year, now.getMonth(), now.getDate());
-    const tomorrow = new Date(year, now.getMonth(), now.getDate() + 1);
+router.get('/stats', authenticate, managerOnly, async (_req, res) => {
+  const now = new Date();
+  const today = localDate(now, config.timeZone);
+  const nowTime = localTime(now, config.timeZone);
+  const weekStart = addDays(today, -6);
 
-    // Total employees
-    const totalEmployees = await prisma.employee.count({ where: { isActive: true } });
+  const [totalEmployees, workingNow, weekShifts, forgotten] = await Promise.all([
+    prisma.employee.count({ where: { isActive: true } }),
+    prisma.attendance.count({ where: { checkOut: null, checkIn: { gte: openSince(now) } } }),
+    prisma.shift.findMany({
+      where: { date: { gte: toDbDate(weekStart), lte: toDbDate(today) } },
+      include: { employee, attendance: true },
+      orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
+    }),
+    prisma.shift.findMany({
+      where: { attendance: { checkOut: null, checkIn: { lt: openSince(now) } } },
+      include: { employee, attendance: true },
+      orderBy: { date: 'desc' },
+      take: 20,
+    }),
+  ]);
 
-    // Shifts today
-    const shiftsToday = await prisma.shift.count({
-      where: {
-        date: { gte: today, lt: tomorrow },
-      },
-    });
-
-    // Attendance today
-    const checkedInToday = await prisma.attendance.count({
-      where: {
-        checkIn: { gte: today, lt: tomorrow },
-      },
-    });
-
-    // Total shifts this month
-    const monthlyShifts = await prisma.shift.count({
-      where: {
-        date: { gte: startOfMonth, lt: endOfMonth },
-      },
-    });
-
-    // OT shifts this month
-    const otShifts = await prisma.shift.count({
-      where: {
-        date: { gte: startOfMonth, lt: endOfMonth },
-        shiftType: { in: ['OT', 'HOLIDAY'] },
-      },
-    });
-
-    // Recent attendance
-    const recentAttendance = await prisma.attendance.findMany({
-      take: 10,
-      orderBy: { createdAt: 'desc' },
-      include: {
-        employee: {
-          select: { name: true, employeeCode: true, avatarColor: true },
-        },
-        shift: {
-          select: { startTime: true, endTime: true, shiftType: true, date: true },
-        },
-      },
-    });
-
-    // Department breakdown
-    const departments = await prisma.employee.groupBy({
-      by: ['department'],
-      where: { isActive: true },
-      _count: { id: true },
-    });
-
-    res.json({
-      totalEmployees,
-      shiftsToday,
-      checkedInToday,
-      monthlyShifts,
-      otShifts,
-      recentAttendance,
-      departments: departments.map((d) => ({
-        name: d.department || 'ไม่ระบุ',
-        count: d._count.id,
-      })),
-    });
-  } catch (error) {
-    console.error('Dashboard stats error:', error);
-    res.status(500).json({ error: 'เกิดข้อผิดพลาด' });
+  const week = Array.from({ length: 7 }, (_, i) => ({ date: addDays(weekStart, i), NORMAL: 0, OT: 0, HOLIDAY: 0 }));
+  const byDate = new Map(week.map((d) => [d.date, d]));
+  for (const shift of weekShifts) {
+    const day = byDate.get(fromDbDate(shift.date));
+    day[shift.shiftType] = Math.round((day[shift.shiftType] + payableHours(shift, today).hours) * 100) / 100;
   }
+
+  const todayShifts = weekShifts
+    .filter((s) => fromDbDate(s.date) === today)
+    .map((s) => ({ ...s, status: statusOf(s, nowTime) }));
+
+  res.json({ today, totalEmployees, workingNow, todayShifts, forgotten, week });
 });
 
-module.exports = router;
+export default router;

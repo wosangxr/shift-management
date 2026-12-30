@@ -1,15 +1,13 @@
-version: '3.8'
-
 services:
   postgres:
     image: postgres:15-alpine
     container_name: shift_mgmt_db
     restart: unless-stopped
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     environment:
       POSTGRES_USER: shift_admin
-      POSTGRES_PASSWORD: shift_secret_2026
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?ตั้งค่า POSTGRES_PASSWORD ในไฟล์ .env ก่อน}
       POSTGRES_DB: shift_management
     volumes:
       - pgdata:/var/lib/postgresql/data

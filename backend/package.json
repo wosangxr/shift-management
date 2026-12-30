@@ -1,26 +1,38 @@
 {
   "name": "shift-management-backend",
-  "version": "1.0.0",
-  "description": "Shift Management & Payroll System - Backend API",
+  "version": "2.0.0",
+  "private": true,
+  "description": "ShiftFlow API: ระบบจัดการกะและคำนวณเงินเดือน",
+  "type": "module",
   "main": "src/server.js",
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
-    "db:generate": "npx prisma generate",
-    "db:push": "npx prisma db push",
+    "test": "node --test",
+    "postinstall": "prisma generate",
+    "db:generate": "prisma generate",
+    "db:push": "prisma db push",
     "db:seed": "node prisma/seed.js",
-    "db:studio": "npx prisma studio",
-    "db:reset": "npx prisma db push --force-reset && node prisma/seed.js"
+    "db:studio": "prisma studio",
+    "admin:create": "node scripts/create-admin.js"
   },
   "dependencies": {
-    "@prisma/client": "^6.6.0",
-    "bcryptjs": "^2.4.3",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
-    "dotenv": "^16.4.7",
-    "express": "^4.21.2",
-    "jsonwebtoken": "^9.0.2"
+    "dotenv": "^17.2.3",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "jsonwebtoken": "^9.0.3",
+    "prisma": "7.10.1",
+    "zod": "^4.6.7"
   },
-  "devDependencies": {
-    "prisma": "^6.6.0"
+  "overrides": {
+    "mysql2": "^3.24.7",
+    "effect": "^3.22.1"
   }
 }
